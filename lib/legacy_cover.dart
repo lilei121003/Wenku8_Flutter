@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'dart:typed_data';
-import 'online_component.dart';
+import 'legacy_transport.dart';
 
-/// Bounded cover cache. Source previews use local seeds only.
+/// Bounded online cover cache with stable cached futures.
 abstract final class LegacyCover {
-  static final _cache = LegacyCoverCache(request: (_) => unavailableOnline());
+  static final _cache = LegacyCoverCache(request: LegacyTransport.cover);
   static Uint8List? peek(int aid, {String? url}) => _cache.peek(aid);
   static Future<Uint8List> bytes(int aid, {String? url}) => _cache.load(aid);
 

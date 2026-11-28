@@ -10,6 +10,7 @@ struct NativeSecureRecord {
   static let cloudSources = appRecord("cloud_sources", account: "connections")
   static let customSpeech = appRecord("custom_speech", account: "configuration")
   static let lanReading = appRecord("lan_reading_config", account: "configuration")
+  static let legacySession = appRecord("legacy_session", account: "session")
 
   private static func appRecord(_ name: String, account: String) -> NativeSecureRecord {
     NativeSecureRecord(service: "\(Bundle.main.bundleIdentifier ?? "org.mewx.wenku8Flutter").\(name)", account: account)
