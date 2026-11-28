@@ -1024,4 +1024,8 @@ lib/reading_widget_reference_capture.dart
 lib/reading_widget_skin.dart
 lib/reading_widget_skin_picker.dart
 .github/workflows/build-ios.yml
+ios/Runner/BookFolderScanner.swift
+ios/Runner/NativeBookConversion.swift
+ios/Runner/NativeLanDiscoveryPlugin.swift
+ios/Runner/NativePdfImport.swift
 lib/book_source_manager_page.dart
