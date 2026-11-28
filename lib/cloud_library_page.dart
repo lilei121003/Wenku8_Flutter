@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'app_ui.dart';
 import 'app_interactions.dart';
+import 'book_source_manager_page.dart';
 import 'catalog.dart';
 import 'cloud_sources.dart';
 import 'offline_cache.dart' show formatCacheBytes;
@@ -25,6 +26,14 @@ class CloudLibraryPage extends StatelessWidget {
   final ImportCloudBatch? onImportBatch;
   final bool reduceMotion;
   Future<void> _edit(BuildContext context, CloudSourceKind kind) async {
+    if (kind == CloudSourceKind.custom) {
+      await pushNovelPage<void>(
+        context,
+        BookSourceManagerPage(settings: settings),
+        reduceMotion: reduceMotion,
+      );
+      return;
+    }
     final config = await pushNovelPage<CloudSourceConfig>(
       context,
       CloudConnectionPage(settings: settings, kind: kind),
@@ -99,13 +108,17 @@ class CloudLibraryPage extends StatelessWidget {
                     CloudSourceKind.quark =>
                       '使用本人网页 Cookie 直连，无需另搭服务。接口变化或登录失效时需要重新配置。',
                     CloudSourceKind.s3 => '连接 Amazon S3 或 S3 兼容存储，按文件夹浏览并导入书籍。',
+                    CloudSourceKind.custom => '添加并管理自定义 REST API 书源，支持导入、导出与一键连接。',
                   }, style: const TextStyle(fontSize: 13, height: 1.65)),
                   const SizedBox(height: 12),
                   if (settings[kind] case final config?) ...[
                     AppText(
-                      kind != CloudSourceKind.quark
-                          ? config.endpoint.host
-                          : '已保存本机连接',
+                      kind == CloudSourceKind.quark
+                          ? '已保存本机连接'
+                          : kind == CloudSourceKind.custom &&
+                                  config.sourceName.isNotEmpty
+                              ? '${config.sourceName} (${config.endpoint.host})'
+                              : config.endpoint.host,
                       style: TextStyle(
                         color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
@@ -149,6 +162,7 @@ class CloudLibraryPage extends StatelessWidget {
                         CloudSourceKind.webdav => '添加 WebDAV 连接',
                         CloudSourceKind.quark => '配置夸克 Cookie',
                         CloudSourceKind.s3 => '添加 S3 连接',
+                        CloudSourceKind.custom => '管理自定义书源',
                       },
                       onPressed: () => _edit(context, kind),
                     ),

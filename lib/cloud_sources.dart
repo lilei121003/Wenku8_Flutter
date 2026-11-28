@@ -13,7 +13,8 @@ part 'cloud_s3.dart';
 enum CloudSourceKind {
   webdav('OpenList / WebDAV'),
   quark('夸克网盘'),
-  s3('S3 / 兼容对象存储');
+  s3('S3 / 兼容对象存储'),
+  custom('自定义书源');
 
   const CloudSourceKind(this.label);
   final String label;
@@ -34,15 +35,24 @@ class CloudSourceConfig {
     this.prefix = '',
     this.sessionToken = '',
     this.pathStyle = true,
+    this.sourceName = '',
+    this.sourceUrl = '',
+    this.sourceApiKey = '',
+    this.searchPath = '/search',
+    this.listPath = '/list',
+    this.downloadPath = '/download',
   });
   final CloudSourceKind kind;
   final String address, username, password, cookie;
   final bool allowHttp;
   final String bucket, region, prefix, sessionToken;
   final bool pathStyle;
+  final String sourceName, sourceUrl, sourceApiKey;
+  final String searchPath, listPath, downloadPath;
   String get label => kind.label;
   Uri get endpoint {
-    final uri = Uri.parse(address.trim());
+    final raw = kind == CloudSourceKind.custom ? sourceUrl.trim() : address.trim();
+    final uri = Uri.parse(raw);
     return uri.replace(
       path: uri.path.endsWith('/') ? uri.path : '${uri.path}/',
     );
@@ -85,6 +95,19 @@ class CloudSourceConfig {
               : '请检查 WebDAV 用户名和密码',
         );
       }
+    } else if (kind == CloudSourceKind.custom) {
+      final uri = Uri.tryParse(sourceUrl.trim());
+      if (uri == null ||
+          uri.host.isEmpty ||
+          (uri.scheme != 'https' && !(uri.scheme == 'http' && allowHttp)) ||
+          sourceUrl.length > 2048) {
+        throw const CloudSourceFailure(
+          '请填写完整的书源 API 地址，例如 https://api.example.com',
+        );
+      }
+      if (sourceName.trim().isEmpty || sourceName.length > 128) {
+        throw const CloudSourceFailure('请填写书源名称（最多 128 字符）');
+      }
     } else if (cookie.trim().isEmpty ||
         cookie.length > 16384 ||
         RegExp(r'[\r\n\x00]').hasMatch(cookie) ||
@@ -107,6 +130,14 @@ class CloudSourceConfig {
       'sessionToken': sessionToken,
       'pathStyle': pathStyle,
     },
+    if (kind == CloudSourceKind.custom) ...{
+      'sourceName': sourceName,
+      'sourceUrl': sourceUrl.trim(),
+      'sourceApiKey': sourceApiKey,
+      'searchPath': searchPath,
+      'listPath': listPath,
+      'downloadPath': downloadPath,
+    },
   };
   factory CloudSourceConfig.fromRecord(Map<String, dynamic> record) {
     final value = CloudSourceConfig(
@@ -121,6 +152,12 @@ class CloudSourceConfig {
       prefix: record['prefix'] ?? '',
       sessionToken: record['sessionToken'] ?? '',
       pathStyle: record['pathStyle'] != false,
+      sourceName: record['sourceName'] ?? '',
+      sourceUrl: record['sourceUrl'] ?? '',
+      sourceApiKey: record['sourceApiKey'] ?? '',
+      searchPath: record['searchPath'] ?? '/search',
+      listPath: record['listPath'] ?? '/list',
+      downloadPath: record['downloadPath'] ?? '/download',
     );
     value.validate();
     return value;
@@ -309,6 +346,7 @@ abstract class CloudBookClient {
     CloudSourceKind.webdav => WebDavBookClient(config),
     CloudSourceKind.quark => QuarkBookClient(config, settings: settings),
     CloudSourceKind.s3 => S3BookClient(config),
+    CloudSourceKind.custom => CustomBookClient(config),
   };
   String get root;
   Future<CloudBookListing> list(String folder, {int page = 1});
@@ -789,6 +827,101 @@ class QuarkBookClient implements CloudBookClient {
       uri,
       headers: _headers,
       redirects: true,
+    );
+    await http.save(res, target, bookName: entry.name, onProgress: onProgress);
+  }
+
+  @override
+  void cancel() => http.close();
+  @override
+  void close() => http.close();
+}
+
+
+/// A generic REST API book client for custom book sources.
+/// The source endpoint must respond with JSON arrays of book entries.
+class CustomBookClient implements CloudBookClient {
+  CustomBookClient(this.config, {CloudHttp? http})
+    : http = http ?? CloudHttp() {
+    config.validate();
+  }
+  final CloudSourceConfig config;
+  final CloudHttp http;
+
+  Uri get _base => Uri.parse(config.sourceUrl.trim());
+
+  @override
+  String get root => '/';
+
+  Map<String, String> _headers(Uri uri) => {
+    'User-Agent': 'Wenku8/0.5 CustomSource',
+    'Accept': 'application/json',
+    if (config.sourceApiKey.isNotEmpty)
+      'Authorization': 'Bearer ${config.sourceApiKey}',
+  };
+
+  @override
+  Future<CloudBookListing> list(String folder, {int page = 1}) async {
+    final uri = _base.replace(
+      path: '${_base.path}${config.listPath}',
+      queryParameters: {
+        'folder': folder,
+        'page': '$page',
+      },
+    );
+    final res = await http.request(
+      'GET',
+      uri,
+      headers: _headers,
+      allowHttp: config.allowHttp,
+    );
+    final data = jsonDecode(utf8.decode(await http.bytes(res)));
+    if (data is! Map<String, dynamic>) {
+      throw const CloudSourceFailure('书源返回的数据格式有误');
+    }
+    final rows = data['items'] ?? data['list'] ?? data['data'];
+    if (rows is! List) {
+      throw const CloudSourceFailure('书源没有返回书籍列表');
+    }
+    final entries = <CloudBookEntry>[];
+    for (final row in rows) {
+      if (row is! Map) continue;
+      final id = (row['id'] ?? row['fid'] ?? '').toString();
+      final name = (row['name'] ?? row['title'] ?? row['file_name'] ?? '').toString();
+      final isFolder = row['folder'] == true || row['type'] == 'folder';
+      if (id.isEmpty || name.isEmpty) continue;
+      final entry = CloudBookEntry(
+        id: id,
+        name: name,
+        folder: isFolder,
+        size: row['size'] is int ? row['size'] : 0,
+      );
+      if (entry.folder || entry.isBook) entries.add(entry);
+    }
+    final hasNext = data['hasNext'] == true ||
+        (data['total'] is num && page * 100 < (data['total'] as num));
+    return CloudBookListing(entries, nextPage: hasNext ? page + 1 : null);
+  }
+
+  @override
+  Future<void> download(
+    CloudBookEntry entry,
+    File target, {
+    void Function(int, int?)? onProgress,
+  }) async {
+    if (!entry.isBook) {
+      throw const CloudSourceFailure('请选择支持的电子书或文档');
+    }
+    final uri = _base.replace(
+      path: '${_base.path}${config.downloadPath}',
+      queryParameters: {'id': entry.id},
+    );
+    final res = await http.request(
+      'GET',
+      uri,
+      headers: _headers,
+      redirects: true,
+      allowHttp: config.allowHttp,
     );
     await http.save(res, target, bookName: entry.name, onProgress: onProgress);
   }
