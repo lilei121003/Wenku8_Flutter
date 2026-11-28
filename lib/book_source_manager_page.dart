@@ -1,8 +1,12 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_interactions.dart';
@@ -21,6 +25,7 @@ class BookSourceManagerPage extends StatefulWidget {
 class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
   List<_SavedBookSource> _sources = [];
   bool _loading = true;
+  File? _sourceFile;
 
   @override
   void initState() {
@@ -29,15 +34,31 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
   }
 
   Future<void> _loadSources() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('custom_book_sources');
+    String? raw;
+    try {
+      final file = await _sourcesFile();
+      if (await file.exists()) raw = await file.readAsString();
+    } catch (_) {}
+    raw ??= (await SharedPreferences.getInstance()).getString(
+      'custom_book_sources',
+    );
     if (raw != null) {
       try {
         final list = jsonDecode(raw) as List;
-        _sources = list
-            .whereType<Map<String, dynamic>>()
-            .map((e) => _SavedBookSource.fromJson(e))
-            .toList();
+        final loaded = <_SavedBookSource>[];
+        final keys = <String>{};
+        for (final item in list) {
+          if (item is! Map) continue;
+          try {
+            final source = _SavedBookSource.fromJson(
+              Map<String, dynamic>.from(item),
+            );
+            if (keys.add('${source.name}\u0000${source.url}')) {
+              loaded.add(source);
+            }
+          } catch (_) {}
+        }
+        _sources = loaded;
       } catch (_) {
         _sources = [];
       }
@@ -46,10 +67,19 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
   }
 
   Future<void> _saveSources() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'custom_book_sources',
+    final file = await _sourcesFile();
+    await file.parent.create(recursive: true);
+    await file.writeAsString(
       jsonEncode(_sources.map((e) => e.toJson()).toList()),
+      flush: true,
+    );
+  }
+
+  Future<File> _sourcesFile() async {
+    if (_sourceFile case final file?) return file;
+    final support = await getApplicationSupportDirectory();
+    return _sourceFile = File(
+      '${support.path}${Platform.pathSeparator}custom-book-sources-v2.json',
     );
   }
 
@@ -88,7 +118,7 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
 
   Future<void> _openEditor(int? index) async {
     final source = index != null ? _sources[index] : null;
-    final result = await Navigator.push<_SavedBookSource>(
+    final result = await Navigator.push<List<_SavedBookSource>>(
       context,
       CupertinoPageRoute(
         builder: (_) => _BookSourceEditorPage(source: source),
@@ -96,10 +126,18 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
     );
     if (result != null && mounted) {
       setState(() {
-        if (index != null) {
-          _sources[index] = result;
+        if (index != null && result.length == 1) {
+          _sources[index] = result.single;
         } else {
-          _sources.add(result);
+          final keys = {
+            for (final source in _sources)
+              '${source.name}\u0000${source.url}',
+          };
+          _sources.addAll(
+            result.where(
+              (source) => keys.add('${source.name}\u0000${source.url}'),
+            ),
+          );
         }
       });
       await _saveSources();
@@ -113,17 +151,23 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
         if (mounted) showNovelFeedback(context, '剪贴板为空');
         return;
       }
-      final parsed = jsonDecode(data.text!);
+      final parsed = jsonDecode(await _readSourceDocument(data.text!));
       final list = parsed is Map && parsed['bookSources'] is List
           ? parsed['bookSources'] as List
           : parsed is List
           ? parsed
           : [parsed];
       var count = 0;
+      final keys = {
+        for (final source in _sources) '${source.name}\u0000${source.url}',
+      };
       for (final item in list) {
-        if (item is Map<String, dynamic>) {
+        if (item is Map) {
           try {
-            final source = _SavedBookSource.fromJson(item);
+            final source = _SavedBookSource.fromJson(
+              Map<String, dynamic>.from(item),
+            );
+            if (!keys.add('${source.name}\u0000${source.url}')) continue;
             _sources.add(source);
             count++;
           } catch (_) {}
@@ -136,10 +180,17 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
           showNovelFeedback(context, '成功导入 $count 个书源');
         }
       } else {
-        if (mounted) showNovelFeedback(context, '未找到有效的书源数据');
+        if (mounted) {
+          showNovelFeedback(
+            context,
+            _sources.isEmpty ? '未找到有效的书源数据' : '书源列表已是最新状态',
+          );
+        }
       }
-    } catch (_) {
-      if (mounted) showNovelFeedback(context, '导入失败，请检查剪贴板内容格式');
+    } catch (error) {
+      if (mounted) {
+        showNovelFeedback(context, '导入失败：${_sourceImportError(error)}');
+      }
     }
   }
 
@@ -361,27 +412,38 @@ class _BookSourceEditorPageState extends State<_BookSourceEditorPage> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _save() async {
     if (_ruleJson.text.trim().isNotEmpty) {
       try {
-        final value = jsonDecode(_ruleJson.text);
-        if (value is! Map) {
-          showNovelFeedback(context, 'Legado 书源必须是 JSON 对象');
-          return;
-        }
-        final source = _SavedBookSource.fromJson(
-          Map<String, dynamic>.from(value),
+        final value = jsonDecode(
+          await _readSourceDocument(_ruleJson.text),
         );
-        if (!source.isLegado) {
+        final list = value is Map && value['bookSources'] is List
+            ? value['bookSources'] as List
+            : value is List
+            ? value
+            : [value];
+        final sources = <_SavedBookSource>[];
+        for (final item in list) {
+          if (item is! Map) continue;
+          final source = _SavedBookSource.fromJson(
+            Map<String, dynamic>.from(item),
+          );
+          if (source.isLegado) sources.add(source);
+        }
+        if (sources.isEmpty) {
           showNovelFeedback(
             context,
             '缺少 bookSourceName、bookSourceUrl 或规则字段',
           );
           return;
         }
-        Navigator.pop(context, source);
-      } catch (_) {
-        showNovelFeedback(context, 'Legado JSON 格式错误');
+        Navigator.pop(context, sources);
+      } catch (error) {
+        showNovelFeedback(
+          context,
+          'Legado JSON 格式错误：${_sourceImportError(error)}',
+        );
       }
       return;
     }
@@ -398,8 +460,7 @@ class _BookSourceEditorPageState extends State<_BookSourceEditorPage> {
       showNovelFeedback(context, '请填写有效的 API 地址');
       return;
     }
-    Navigator.pop(
-      context,
+    Navigator.pop(context, [
       _SavedBookSource(
         name: _name.text.trim(),
         url: _url.text.trim(),
@@ -409,7 +470,7 @@ class _BookSourceEditorPageState extends State<_BookSourceEditorPage> {
         downloadPath: _downloadPath.text.trim(),
         allowHttp: _allowHttp,
       ),
-    );
+    ]);
   }
 
   @override
@@ -427,12 +488,12 @@ class _BookSourceEditorPageState extends State<_BookSourceEditorPage> {
             padding: const EdgeInsets.all(16),
             children: [
               const Text(
-                'Legado / 阅读 App 书源 JSON',
+                'Legado 书源 JSON 或下载 URL',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
               ),
               const SizedBox(height: 8),
               const Text(
-                '可直接粘贴 bookSourceName、bookSourceUrl、ruleSearch、ruleToc、ruleContent 等完整 JSON。填写后将优先使用该 JSON。',
+                '可粘贴完整 JSON，也可粘贴 https:// 开头的书源文件地址。支持单个书源、书源数组和 bookSources 包裹格式。',
                 style: TextStyle(fontSize: 12, height: 1.6),
               ),
               const SizedBox(height: 8),
@@ -441,7 +502,7 @@ class _BookSourceEditorPageState extends State<_BookSourceEditorPage> {
                 minLines: 8,
                 maxLines: 16,
                 placeholder:
-                    '{\n  "bookSourceName": "…",\n  "bookSourceUrl": "…",\n  "ruleSearch": { … }\n}',
+                    'https://example.com/sources.json\n或\n{\n  "bookSourceName": "…",\n  "bookSourceUrl": "…"\n}',
                 padding: const EdgeInsets.all(12),
                 onChanged: (_) => setState(() {}),
               ),
@@ -565,3 +626,58 @@ class _SavedBookSource {
     );
   }
 }
+
+Future<String> _readSourceDocument(String input) async {
+  final value = input.trim();
+  final uri = Uri.tryParse(value);
+  if (uri == null ||
+      !{'http', 'https'}.contains(uri.scheme) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty) {
+    return value.replaceFirst('\uFEFF', '');
+  }
+  final client = HttpClient()
+    ..connectionTimeout = const Duration(seconds: 12)
+    ..autoUncompress = true;
+  try {
+    final request = await client
+        .getUrl(uri)
+        .timeout(const Duration(seconds: 15));
+    request.followRedirects = true;
+    request.maxRedirects = 5;
+    request.headers
+      ..set('Accept', 'application/json,text/plain;q=0.9,*/*;q=0.5')
+      ..set('User-Agent', 'Wenku8-Flutter/0.5');
+    final response = await request.close().timeout(
+      const Duration(seconds: 25),
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      await response.listen((_) {}).cancel();
+      throw FormatException('下载书源失败（HTTP ${response.statusCode}）');
+    }
+    final result = BytesBuilder(copy: false);
+    await for (final part in response.timeout(const Duration(seconds: 25))) {
+      if (result.length + part.length > 16 * 1024 * 1024) {
+        throw const FormatException('书源文件超过 16 MiB');
+      }
+      result.add(part);
+    }
+    return utf8
+        .decode(result.takeBytes(), allowMalformed: true)
+        .replaceFirst('\uFEFF', '');
+  } on SocketException {
+    throw const FormatException('无法下载书源，请检查网络');
+  } on TimeoutException {
+    throw const FormatException('下载书源超时，请稍后重试');
+  } finally {
+    client.close(force: true);
+  }
+}
+
+String _sourceImportError(Object error) => switch (error) {
+  FormatException e when e.message.toString().isNotEmpty => e.message.toString(),
+  SocketException _ => '无法下载书源，请检查网络',
+  TimeoutException _ => '下载书源超时，请稍后重试',
+  FileSystemException _ => '书源文件保存失败，请检查存储空间',
+  _ => 'JSON 内容不是有效的 Legado 书源',
+};
