@@ -321,7 +321,7 @@ class LegadoPage {
   static String _normalizeSelector(String raw) {
     var value = raw.trim();
     value = value.replaceFirst(RegExp(r'^@?css:'), '');
-    value = value.replaceFirst(RegExp(r'^(-?\d+)$'), ':nth-child($1)');
+    value = value.replaceFirst(RegExp(r'^(-?\d+)$'), r':nth-child($1)');
     value = value.replaceAllMapped(
       RegExp(r'(^|[\s>+~])tag[.]'),
       (match) => '${match.group(1)}',
