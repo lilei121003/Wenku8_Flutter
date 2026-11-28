@@ -432,6 +432,30 @@ class WenkuAccount extends ChangeNotifier {
     }
     requireWenkuSuccess(await _send(action));
   });
+  Future<void> postReview({
+    required int bookId,
+    required String title,
+    required String content,
+  }) async {
+    if (bookId <= 0) throw ArgumentError.value(bookId, 'bookId');
+    final encodedTitle = await LegacyTransport.encodeReview(title);
+    final encodedContent = await LegacyTransport.encodeReview(content);
+    await submitReview(
+      'action=review&do=post&aid=$bookId&title=$encodedTitle&content=$encodedContent',
+    );
+  }
+
+  Future<void> replyReview({
+    required int threadId,
+    required String content,
+  }) async {
+    if (threadId <= 0) throw ArgumentError.value(threadId, 'threadId');
+    final encodedContent = await LegacyTransport.encodeReview(content);
+    await submitReview(
+      'action=review&do=reply&rid=$threadId&content=$encodedContent',
+    );
+  }
+
   Future<int> mergeCloudToLocal(LibraryState state) async {
     return _run('正在合并本机收藏', () async {
       final entries = CloudBook.parse(await _send('action=bookcase&t=0'));
