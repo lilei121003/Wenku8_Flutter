@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_interactions.dart';
 import 'cloud_sources.dart';
+import 'legado_search_page.dart';
 
 /// A standalone page for managing custom book sources.
 /// Users can add, edit, delete, import, and export custom REST API sources.
@@ -233,6 +234,15 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
         trailing: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            CupertinoButton(
+              padding: EdgeInsets.zero,
+              onPressed: () => Navigator.of(context).push(
+                CupertinoPageRoute<void>(
+                  builder: (_) => const LegadoSearchPage(),
+                ),
+              ),
+              child: const Icon(CupertinoIcons.search, size: 22),
+            ),
             CupertinoButton(
               padding: EdgeInsets.zero,
               child: const Icon(CupertinoIcons.arrow_down_doc, size: 22),
