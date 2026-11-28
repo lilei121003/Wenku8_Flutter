@@ -114,7 +114,11 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
         return;
       }
       final parsed = jsonDecode(data.text!);
-      final list = parsed is List ? parsed : [parsed];
+      final list = parsed is Map && parsed['bookSources'] is List
+          ? parsed['bookSources'] as List
+          : parsed is List
+          ? parsed
+          : [parsed];
       var count = 0;
       for (final item in list) {
         if (item is Map<String, dynamic>) {
@@ -160,6 +164,7 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
         listPath: source.listPath,
         downloadPath: source.downloadPath,
         allowHttp: source.allowHttp,
+        sourceRules: source.rawJson,
       );
       await widget.settings.save(CloudSourceKind.custom, config);
       if (mounted) showNovelFeedback(context, '已连接「${source.name}」');
@@ -258,7 +263,9 @@ class _BookSourceManagerPageState extends State<BookSourceManagerPage> {
                                   ),
                                 ),
                                 subtitle: Text(
-                                  source.url,
+                                  source.isLegado
+                                      ? 'Legado · ${source.raw['bookSourceGroup'] ?? '未分组'} · ${source.url}'
+                                      : source.url,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -335,6 +342,11 @@ class _BookSourceEditorPageState extends State<_BookSourceEditorPage> {
       TextEditingController(text: widget.source?.listPath ?? '/list');
   late final _downloadPath =
       TextEditingController(text: widget.source?.downloadPath ?? '/download');
+  late final _ruleJson = TextEditingController(
+    text: widget.source?.isLegado == true
+        ? const JsonEncoder.withIndent('  ').convert(widget.source!.raw)
+        : '',
+  );
   late bool _allowHttp = widget.source?.allowHttp ?? false;
 
   @override
@@ -345,10 +357,34 @@ class _BookSourceEditorPageState extends State<_BookSourceEditorPage> {
     _searchPath.dispose();
     _listPath.dispose();
     _downloadPath.dispose();
+    _ruleJson.dispose();
     super.dispose();
   }
 
   void _save() {
+    if (_ruleJson.text.trim().isNotEmpty) {
+      try {
+        final value = jsonDecode(_ruleJson.text);
+        if (value is! Map) {
+          showNovelFeedback(context, 'Legado 书源必须是 JSON 对象');
+          return;
+        }
+        final source = _SavedBookSource.fromJson(
+          Map<String, dynamic>.from(value),
+        );
+        if (!source.isLegado) {
+          showNovelFeedback(
+            context,
+            '缺少 bookSourceName、bookSourceUrl 或规则字段',
+          );
+          return;
+        }
+        Navigator.pop(context, source);
+      } catch (_) {
+        showNovelFeedback(context, 'Legado JSON 格式错误');
+      }
+      return;
+    }
     if (_name.text.trim().isEmpty) {
       showNovelFeedback(context, '请填写书源名称');
       return;
@@ -390,34 +426,56 @@ class _BookSourceEditorPageState extends State<_BookSourceEditorPage> {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              _field('书源名称', _name, '例如：笔趣阁、番茄小说…'),
-              _field('API 地址', _url, 'https://api.example.com'),
-              _field('API Key（可选）', _apiKey, '用于鉴权的 token'),
-              const SizedBox(height: 20),
               const Text(
-                'API 路径配置',
+                'Legado / 阅读 App 书源 JSON',
                 style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
               ),
               const SizedBox(height: 8),
-              _field('搜索路径', _searchPath, '/search'),
-              _field('列表路径', _listPath, '/list'),
-              _field('下载路径', _downloadPath, '/download'),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  CupertinoSwitch(
-                    value: _allowHttp,
-                    onChanged: (v) => setState(() => _allowHttp = v),
-                  ),
-                  const SizedBox(width: 12),
-                  const Expanded(
-                    child: Text(
-                      '允许 HTTP（不安全）连接',
-                      style: TextStyle(fontSize: 14),
-                    ),
-                  ),
-                ],
+              const Text(
+                '可直接粘贴 bookSourceName、bookSourceUrl、ruleSearch、ruleToc、ruleContent 等完整 JSON。填写后将优先使用该 JSON。',
+                style: TextStyle(fontSize: 12, height: 1.6),
               ),
+              const SizedBox(height: 8),
+              CupertinoTextField(
+                controller: _ruleJson,
+                minLines: 8,
+                maxLines: 16,
+                placeholder:
+                    '{\n  "bookSourceName": "…",\n  "bookSourceUrl": "…",\n  "ruleSearch": { … }\n}',
+                padding: const EdgeInsets.all(12),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 20),
+              if (_ruleJson.text.trim().isEmpty) ...[
+                _field('书源名称', _name, '例如：笔趣阁、番茄小说…'),
+                _field('API 地址', _url, 'https://api.example.com'),
+                _field('API Key（可选）', _apiKey, '用于鉴权的 token'),
+                const SizedBox(height: 20),
+                const Text(
+                  'REST API 路径配置',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+                const SizedBox(height: 8),
+                _field('搜索路径', _searchPath, '/search'),
+                _field('列表路径', _listPath, '/list'),
+                _field('下载路径', _downloadPath, '/download'),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    CupertinoSwitch(
+                      value: _allowHttp,
+                      onChanged: (v) => setState(() => _allowHttp = v),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        '允许 HTTP（不安全）连接',
+                        style: TextStyle(fontSize: 14),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -451,13 +509,24 @@ class _SavedBookSource {
     this.listPath = '/list',
     this.downloadPath = '/download',
     this.allowHttp = false,
+    this.raw = const {},
   });
 
   final String name, url, apiKey;
   final String searchPath, listPath, downloadPath;
   final bool allowHttp;
+  final Map<String, dynamic> raw;
 
-  Map<String, dynamic> toJson() => {
+  bool get isLegado =>
+      raw.containsKey('bookSourceUrl') ||
+      raw.containsKey('bookSourceName') ||
+      raw.keys.any((key) => key.startsWith('rule'));
+
+  String get rawJson => isLegado ? jsonEncode(raw) : '';
+
+  Map<String, dynamic> toJson() => isLegado
+      ? raw
+      : {
         'name': name,
         'url': url,
         'apiKey': apiKey,
@@ -467,14 +536,32 @@ class _SavedBookSource {
         'allowHttp': allowHttp,
       };
 
-  factory _SavedBookSource.fromJson(Map<String, dynamic> json) =>
-      _SavedBookSource(
-        name: json['name'] ?? '',
-        url: json['url'] ?? '',
-        apiKey: json['apiKey'] ?? '',
-        searchPath: json['searchPath'] ?? '/search',
-        listPath: json['listPath'] ?? '/list',
-        downloadPath: json['downloadPath'] ?? '/download',
-        allowHttp: json['allowHttp'] == true,
-      );
+  factory _SavedBookSource.fromJson(Map<String, dynamic> json) {
+    final raw = Map<String, dynamic>.from(json);
+    final legado =
+        raw.containsKey('bookSourceUrl') ||
+        raw.containsKey('bookSourceName') ||
+        raw.keys.any((key) => key.startsWith('rule'));
+    final name =
+        '${legado ? raw['bookSourceName'] ?? '' : raw['name'] ?? ''}'.trim();
+    final url =
+        '${legado ? raw['bookSourceUrl'] ?? '' : raw['url'] ?? ''}'.trim();
+    if (name.isEmpty || url.isEmpty) {
+      throw const FormatException('书源缺少名称或地址');
+    }
+    final allowHttp =
+        legado
+            ? Uri.tryParse(url)?.scheme == 'http'
+            : raw['allowHttp'] == true;
+    return _SavedBookSource(
+      name: name,
+      url: url,
+      apiKey: legado ? '' : raw['apiKey'] ?? '',
+      searchPath: legado ? '/search' : raw['searchPath'] ?? '/search',
+      listPath: legado ? '/list' : raw['listPath'] ?? '/list',
+      downloadPath: legado ? '/download' : raw['downloadPath'] ?? '/download',
+      allowHttp: allowHttp,
+      raw: raw,
+    );
+  }
 }

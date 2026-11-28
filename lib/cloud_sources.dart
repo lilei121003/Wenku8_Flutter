@@ -7,7 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:xml/xml.dart';
 import 'package:crypto/crypto.dart';
+import 'package:charset/charset.dart' as charset;
 import 'book_import_limits.dart';
+import 'legado_book_source.dart';
 part 'cloud_s3.dart';
 
 enum CloudSourceKind {
@@ -41,6 +43,7 @@ class CloudSourceConfig {
     this.searchPath = '/search',
     this.listPath = '/list',
     this.downloadPath = '/download',
+    this.sourceRules = '',
   });
   final CloudSourceKind kind;
   final String address, username, password, cookie;
@@ -49,7 +52,19 @@ class CloudSourceConfig {
   final bool pathStyle;
   final String sourceName, sourceUrl, sourceApiKey;
   final String searchPath, listPath, downloadPath;
+  final String sourceRules;
   String get label => kind.label;
+  LegadoBookSource? get legadoSource {
+    if (kind != CloudSourceKind.custom || sourceRules.trim().isEmpty) {
+      return null;
+    }
+    try {
+      return LegadoBookSource.tryParse(jsonDecode(sourceRules));
+    } catch (_) {
+      return null;
+    }
+  }
+  bool get isLegado => legadoSource != null;
   Uri get endpoint {
     final raw = kind == CloudSourceKind.custom ? sourceUrl.trim() : address.trim();
     final uri = Uri.parse(raw);
@@ -96,6 +111,22 @@ class CloudSourceConfig {
         );
       }
     } else if (kind == CloudSourceKind.custom) {
+      if (sourceRules.trim().isNotEmpty) {
+        if (utf8.encode(sourceRules).length > 1024 * 1024) {
+          throw const CloudSourceFailure('书源 JSON 不能超过 1 MiB');
+        }
+        final source = legadoSource;
+        if (source == null) {
+          throw const CloudSourceFailure('书源 JSON 无效，缺少 bookSourceName 或 bookSourceUrl');
+        }
+        final uri = Uri.tryParse(source.url);
+        if (uri == null ||
+            uri.host.isEmpty ||
+            (uri.scheme != 'https' && !(uri.scheme == 'http' && allowHttp))) {
+          throw const CloudSourceFailure('书源地址必须是完整的 HTTPS 地址');
+        }
+        return;
+      }
       final uri = Uri.tryParse(sourceUrl.trim());
       if (uri == null ||
           uri.host.isEmpty ||
@@ -137,6 +168,7 @@ class CloudSourceConfig {
       'searchPath': searchPath,
       'listPath': listPath,
       'downloadPath': downloadPath,
+      if (sourceRules.trim().isNotEmpty) 'sourceRules': sourceRules,
     },
   };
   factory CloudSourceConfig.fromRecord(Map<String, dynamic> record) {
@@ -158,6 +190,7 @@ class CloudSourceConfig {
       searchPath: record['searchPath'] ?? '/search',
       listPath: record['listPath'] ?? '/list',
       downloadPath: record['downloadPath'] ?? '/download',
+      sourceRules: record['sourceRules'] ?? '',
     );
     value.validate();
     return value;
@@ -325,11 +358,19 @@ class CloudBookEntry {
     required this.name,
     required this.folder,
     this.size = 0,
+    this.remote = false,
+    this.downloadName,
+    this.metadata = const {},
   });
   final String id, name;
   final bool folder;
   final int size;
-  bool get isBook => !folder && supportsBookImport(name);
+  final bool remote;
+  final String? downloadName;
+  final Map<String, Object?> metadata;
+  String get importName => downloadName ?? name;
+  bool get isBook =>
+      !folder && (remote || supportsBookImport(name));
 }
 
 class CloudBookListing {
@@ -346,7 +387,8 @@ abstract class CloudBookClient {
     CloudSourceKind.webdav => WebDavBookClient(config),
     CloudSourceKind.quark => QuarkBookClient(config, settings: settings),
     CloudSourceKind.s3 => S3BookClient(config),
-    CloudSourceKind.custom => CustomBookClient(config),
+    CloudSourceKind.custom =>
+      config.isLegado ? LegadoBookClient(config) : CustomBookClient(config),
   };
   String get root;
   Future<CloudBookListing> list(String folder, {int page = 1});
@@ -357,6 +399,10 @@ abstract class CloudBookClient {
   });
   void cancel();
   void close();
+}
+
+abstract interface class CloudBookSearchClient {
+  Future<CloudBookListing> search(String query, {int page = 1});
 }
 
 /// A bounded, cancellable request. Redirects are followed explicitly so DAV
@@ -928,6 +974,384 @@ class CustomBookClient implements CloudBookClient {
 
   @override
   void cancel() => http.close();
+  @override
+  void close() => http.close();
+}
+
+/// Legado / 阅读 App JSON rule adapter.
+///
+/// Supported rule families are CSS/Jsoup selectors, basic JSONPath, `{{key}}`
+/// and `{{page}}` templates, `||` fallbacks, and `##regex##replacement`.
+/// JavaScript-only rules are rejected with a visible error.
+class LegadoBookClient
+    implements CloudBookClient, CloudBookSearchClient {
+  LegadoBookClient(this.config, {CloudHttp? http})
+    : source = config.legadoSource!,
+      http = http ?? CloudHttp() {
+    config.validate();
+  }
+
+  final CloudSourceConfig config;
+  final LegadoBookSource source;
+  final CloudHttp http;
+  bool _cancelled = false;
+
+  @override
+  String get root => '/';
+
+  @override
+  Future<CloudBookListing> list(String folder, {int page = 1}) async {
+    if (folder == root) {
+      final categories = source.exploreCategories;
+      return CloudBookListing([
+        for (final (index, category) in categories.indexed)
+          CloudBookEntry(
+            id: 'legado-explore:$index',
+            name: category.name,
+            folder: true,
+          ),
+      ]);
+    }
+    if (!folder.startsWith('legado-explore:')) {
+      throw const CloudSourceFailure('Legado 书源目录无效，请重新选择分类');
+    }
+    final index = int.tryParse(folder.substring('legado-explore:'.length));
+    final categories = source.exploreCategories;
+    if (index == null || index < 0 || index >= categories.length) {
+      throw const CloudSourceFailure('Legado 书源分类不存在，请返回后刷新');
+    }
+    final rules = source.exploreRules.isNotEmpty
+        ? source.exploreRules
+        : source.searchRules;
+    final result = await _requestPage(
+      categories[index].url,
+      variables: {'page': '$page'},
+    );
+    return _bookListing(result.page, rules);
+  }
+
+  @override
+  Future<CloudBookListing> search(String query, {int page = 1}) async {
+    var template = source.searchUrl;
+    if (template.isEmpty) {
+      final categories = source.exploreCategories;
+      if (categories.isNotEmpty) template = categories.first.url;
+    }
+    if (template.isEmpty) {
+      throw const CloudSourceFailure('该 Legado 书源没有 searchUrl，无法搜索');
+    }
+    final result = await _requestPage(
+      template,
+      variables: {'key': query, 'page': '$page'},
+    );
+    final rules = source.searchRules.isNotEmpty
+        ? source.searchRules
+        : source.exploreRules;
+    return _bookListing(result.page, rules);
+  }
+
+  CloudBookListing _bookListing(
+    LegadoPage page,
+    Map<String, dynamic> rules,
+  ) {
+    final listRule = source.rule(rules, 'bookList');
+    if (listRule.isEmpty) {
+      throw const CloudSourceFailure('Legado 书源缺少 bookList 规则');
+    }
+    if (listRule.contains('@js:')) {
+      throw const CloudSourceFailure('该 Legado 书源使用 JavaScript 列表规则，当前版本暂不支持');
+    }
+    final nodes = page.nodes(listRule);
+    final entries = <CloudBookEntry>[];
+    final seen = <String>{};
+    for (final node in nodes) {
+      String value(String key) => page.valueOf(node, source.rule(rules, key)) ?? '';
+      final name = value('name').trim();
+      final bookUrl = page.resolve(value('bookUrl'));
+      final tocUrl = page.resolve(value('tocUrl'));
+      final id = bookUrl?.toString() ?? tocUrl?.toString() ?? '';
+      if (name.isEmpty || id.isEmpty || !seen.add(id)) continue;
+      final author = value('author').trim();
+      final kind = value('kind').trim();
+      final intro = value('intro').trim();
+      final cover = page.resolve(value('coverUrl'))?.toString() ?? '';
+      entries.add(
+        CloudBookEntry(
+          id: id,
+          name: name,
+          folder: false,
+          remote: true,
+          downloadName: '${_safeFileName(name)}.txt',
+          metadata: {
+            'bookUrl': bookUrl?.toString() ?? id,
+            if (tocUrl != null) 'tocUrl': tocUrl.toString(),
+            if (author.isNotEmpty) 'author': author,
+            if (kind.isNotEmpty) 'kind': kind,
+            if (intro.isNotEmpty) 'intro': intro,
+            if (cover.isNotEmpty) 'coverUrl': cover,
+          },
+        ),
+      );
+    }
+    return CloudBookListing(entries);
+  }
+
+  @override
+  Future<void> download(
+    CloudBookEntry entry,
+    File target, {
+    void Function(int received, int? total)? onProgress,
+  }) async {
+    if (!entry.isBook) {
+      throw const CloudSourceFailure('请选择支持的 Legado 书籍');
+    }
+    _cancelled = false;
+    final bookUrl = Uri.tryParse(
+      '${entry.metadata['bookUrl'] ?? entry.id}',
+    );
+    if (bookUrl == null) {
+      throw const CloudSourceFailure('Legado 书籍地址无效');
+    }
+    LegadoPage? detail;
+    final knownToc = Uri.tryParse('${entry.metadata['tocUrl'] ?? ''}');
+    var toc = knownToc;
+    if (toc == null || toc.toString().isEmpty) {
+      detail = (await _requestPage(bookUrl.toString())).page;
+      final tocRule = source.rule(source.bookInfoRules, 'tocUrl');
+      if (tocRule.isNotEmpty) {
+        toc = detail.resolve(
+          detail.valueOf(LegadoNode(element: detail.document?.body), tocRule),
+        );
+      }
+      toc ??= bookUrl;
+    }
+    final tocPage = (await _requestPage(toc.toString())).page;
+    final chapterListRule = source.rule(source.tocRules, 'chapterList');
+    if (chapterListRule.isEmpty) {
+      throw const CloudSourceFailure('Legado 书源缺少 chapterList 目录规则');
+    }
+    final chapterNodes = tocPage.nodes(chapterListRule);
+    if (chapterNodes.isEmpty) {
+      throw const CloudSourceFailure('Legado 目录页没有解析到章节');
+    }
+    if (chapterNodes.length > 10000) {
+      throw const CloudSourceFailure('章节数量超过 10000，已停止导入');
+    }
+    final sink = target.openWrite(encoding: utf8);
+    var bytes = 0;
+    try {
+      sink.writeln(entry.name);
+      final author = '${entry.metadata['author'] ?? ''}'.trim();
+      if (author.isNotEmpty) sink.writeln('作者：$author');
+      final intro = '${entry.metadata['intro'] ?? ''}'.trim();
+      if (intro.isNotEmpty) {
+        sink
+          ..writeln()
+          ..writeln(intro);
+      }
+      for (final (index, chapter) in chapterNodes.indexed) {
+        if (_cancelled) throw const CloudTransferCancelled();
+        final title =
+            tocPage.valueOf(
+              chapter,
+              source.rule(source.tocRules, 'chapterName'),
+            )?.trim() ??
+            '第 ${index + 1} 章';
+        final rawUrl = tocPage.valueOf(
+          chapter,
+          source.rule(source.tocRules, 'chapterUrl'),
+        );
+        final chapterUrl = tocPage.resolve(rawUrl, from: tocPage.url);
+        if (chapterUrl == null) continue;
+        final content = await _chapterContent(chapterUrl);
+        if (content.trim().isEmpty) continue;
+        final section = '\n\n$title\n\n$content\n';
+        bytes += utf8.encode(section).length;
+        if (bytes > maxLocalEpubBytes) {
+          throw const CloudSourceFailure('生成的书籍超过 512 MiB，已停止导入');
+        }
+        sink.write(section);
+        onProgress?.call(index + 1, chapterNodes.length);
+      }
+    } finally {
+      await sink.close();
+    }
+  }
+
+  Future<String> _chapterContent(Uri firstUrl) async {
+    final contentRule = source.rule(source.contentRules, 'content');
+    if (contentRule.isEmpty) {
+      throw const CloudSourceFailure('Legado 书源缺少正文 content 规则');
+    }
+    if (contentRule.contains('@js:')) {
+      throw const CloudSourceFailure('该 Legado 书源的正文规则使用 JavaScript，当前版本暂不支持');
+    }
+    final nextRule = source.rule(source.contentRules, 'nextContentUrl');
+    final parts = <String>[];
+    final seen = <String>{};
+    var url = firstUrl;
+    for (var index = 0; index < 12; index++) {
+      if (_cancelled) throw const CloudTransferCancelled();
+      if (!seen.add(url.toString())) break;
+      final page = (await _requestPage(url.toString())).page;
+      final content = page
+          .valueOf(
+            LegadoNode(element: page.document?.body),
+            contentRule,
+            joinAll: true,
+          )
+          ?.trim();
+      if (content != null && content.isNotEmpty) parts.add(content);
+      if (nextRule.isEmpty) break;
+      final next = page.valueOf(
+        LegadoNode(element: page.document?.body),
+        nextRule,
+      );
+      final resolved = page.resolve(next, from: page.url);
+      if (resolved == null) break;
+      url = resolved;
+    }
+    return _cleanText(parts.join('\n'));
+  }
+
+  Future<({LegadoPage page, Uri uri})> _requestPage(
+    String rule, {
+    Map<String, String> variables = const {},
+  }) async {
+    if (rule.contains('@js:')) {
+      throw const CloudSourceFailure('该 Legado 书源使用 JavaScript URL，当前版本暂不支持');
+    }
+    final parsed = _parseRequestRule(rule, variables);
+    final sourceUri = Uri.parse(source.url);
+    final baseUri = sourceUri.path.endsWith('/')
+        ? sourceUri
+        : sourceUri.replace(path: '${sourceUri.path}/');
+    final resolved = baseUri.resolve(parsed.url);
+    CloudHttp.validateUrl(resolved, allowHttp: config.allowHttp);
+    final requestHeaders = <String, String>{
+      for (final entry in source.requestHeaders.entries)
+        if (CloudHttp.sameOrigin(resolved, sourceUri) ||
+            !{
+              'cookie',
+              'authorization',
+              'proxy-authorization',
+            }.contains(entry.key.toLowerCase()))
+          entry.key: entry.value,
+      'Referer': source.url.endsWith('/') ? source.url : '${source.url}/',
+      ...parsed.headers,
+    };
+    final response = await http.request(
+      parsed.method,
+      resolved,
+      headers: (_) => requestHeaders,
+      body: parsed.body == null ? null : utf8.encode(parsed.body!),
+      redirects: true,
+      allowHttp: config.allowHttp,
+    );
+    final raw = await http.bytes(response, limit: 12 * 1024 * 1024);
+    final contentType =
+        response.headers.contentType?.toString() ?? '';
+    final text = _decodeResponse(raw, contentType);
+    return (
+      page: LegadoPage.parse(
+        text: text,
+        url: resolved,
+        contentType: contentType,
+      ),
+      uri: resolved,
+    );
+  }
+
+  ({String method, String url, String? body, Map<String, String> headers})
+  _parseRequestRule(String rule, Map<String, String> variables) {
+    var sourceRule = rule.trim();
+    var method = 'GET';
+    if (sourceRule.startsWith('POST@')) {
+      method = 'POST';
+      sourceRule = sourceRule.substring(5);
+    } else if (sourceRule.startsWith('GET@')) {
+      sourceRule = sourceRule.substring(4);
+    }
+    var urlPart = sourceRule;
+    var body = '';
+    var headers = <String, String>{};
+    final optionsAt = sourceRule.indexOf(',{');
+    if (optionsAt >= 0) {
+      urlPart = sourceRule.substring(0, optionsAt);
+      try {
+        final options = jsonDecode(sourceRule.substring(optionsAt + 1));
+        if (options is Map) {
+          method = '${options['method'] ?? method}'.toUpperCase();
+          body = '${options['body'] ?? ''}';
+          if (options['headers'] is Map) {
+            for (final entry in (options['headers'] as Map).entries) {
+              headers['${entry.key}'] = '${entry.value}';
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    final expandedUrl = LegadoBookSource.expandTemplate(urlPart, {
+      ...variables,
+      'baseUrl': source.url,
+    });
+    final expandedBody = _expandRaw(body, variables);
+    return (
+      method: method,
+      url: expandedUrl,
+      body: body.isEmpty ? null : expandedBody,
+      headers: headers,
+    );
+  }
+
+  String _expandRaw(String value, Map<String, String> variables) {
+    var result = value
+        .replaceAll('{{key}}', variables['key'] ?? '')
+        .replaceAll('{{page}}', variables['page'] ?? '1')
+        .replaceAll('{{baseUrl}}', source.url)
+        .replaceAll('{{bookSourceUrl}}', source.url);
+    for (final entry in variables.entries) {
+      result = result.replaceAll('{{${entry.key}}}', entry.value);
+    }
+    return result;
+  }
+
+  String _decodeResponse(Uint8List bytes, String contentType) {
+    final head = latin1.decode(bytes.take(4096).toList());
+    final match = RegExp(
+      r'''charset\s*=\s*["']?([A-Za-z0-9_-]+)''',
+      caseSensitive: false,
+    ).firstMatch('$contentType $head');
+    final encoding = (match?.group(1) ?? 'utf-8').toLowerCase();
+    return switch (encoding) {
+      'gbk' || 'gb2312' || 'gb18030' =>
+        charset.gbk.decode(bytes, allowMalformed: true),
+      'utf-8' || 'utf8' => utf8.decode(bytes, allowMalformed: true),
+      _ => utf8.decode(bytes, allowMalformed: true),
+    };
+  }
+
+  static String _cleanText(String value) => value
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .replaceAll(RegExp(r'[ \t\u3000]+\n'), '\n')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim();
+
+  static String _safeFileName(String value) {
+    final clean = value
+        .replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f]'), '_')
+        .trim();
+    if (clean.isEmpty) return 'Legado书籍';
+    return clean.substring(0, clean.length > 120 ? 120 : clean.length);
+  }
+
+  @override
+  void cancel() {
+    _cancelled = true;
+    http.close();
+  }
+
   @override
   void close() => http.close();
 }

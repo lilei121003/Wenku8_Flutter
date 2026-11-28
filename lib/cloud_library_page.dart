@@ -524,6 +524,7 @@ class CloudBookBrowser extends StatefulWidget {
 
 class _CloudBookBrowserState extends State<CloudBookBrowser> {
   late CloudBookClient _client;
+  final _search = TextEditingController();
   final _folders = <({String id, String name})>[];
   final _selected = <String, CloudBookEntry>{};
   final _imported = <String>{};
@@ -532,23 +533,28 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
   bool _loading = true,
       _importing = false,
       _cancelled = false,
-      _committing = false;
+      _committing = false,
+      _remoteProgress = false;
   int _generation = 0, _received = 0;
   int? _total;
-  String? _error, _current, _loadedFolder;
+  String? _error, _current, _loadedFolder, _query;
   @override
   void initState() {
     super.initState();
     _client =
         widget.client ??
         CloudBookClient(widget.config, settings: widget.settings);
-    _folders.add((id: _client.root, name: '全部文件'));
+    _folders.add((
+      id: _client.root,
+      name: _client is CloudBookSearchClient ? '发现分类' : '全部文件',
+    ));
     _load();
   }
 
   @override
   void dispose() {
     _client.close();
+    _search.dispose();
     _generation++;
     super.dispose();
   }
@@ -560,10 +566,10 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
       _error = null;
     });
     try {
-      final listing = await _client.list(
-        _folders.last.id,
-        page: more ? _next! : 1,
-      );
+      final page = more ? _next! : 1;
+      final listing = _query != null && _client is CloudBookSearchClient
+          ? await (_client as CloudBookSearchClient).search(_query!, page: page)
+          : await _client.list(_folders.last.id, page: page);
       if (!mounted || token != _generation) return;
       setState(() {
         final old = more ? _entries : <CloudBookEntry>[];
@@ -588,6 +594,7 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
     if (_importing || _loading) return;
     setState(() {
       _folders.add((id: entry.id, name: entry.name));
+      _query = null;
       _entries = [];
       _selected.clear();
       _next = null;
@@ -599,6 +606,37 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
     if (_folders.length <= 1 || _importing) return;
     setState(() {
       _folders.removeLast();
+      _query = null;
+      _entries = [];
+      _selected.clear();
+      _next = null;
+    });
+    _load();
+  }
+
+  Future<void> _runSearch(String value) async {
+    final query = value.trim();
+    if (query.isEmpty || _importing || _loading) return;
+    if (_client is! CloudBookSearchClient) {
+      setState(() => _error = '当前书源不支持搜索');
+      return;
+    }
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _query = query;
+      if (_folders.length > 1) _folders.removeRange(1, _folders.length);
+      _entries = [];
+      _selected.clear();
+      _next = null;
+    });
+    await _load();
+  }
+
+  void _clearSearch() {
+    _search.clear();
+    if (_query == null) return;
+    setState(() {
+      _query = null;
       _entries = [];
       _selected.clear();
       _next = null;
@@ -624,9 +662,11 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
       work = batch;
       for (final entry in entries) {
         if (!mounted || _cancelled) break;
+        final importName = entry.importName;
         setState(() {
-          _current = entry.name;
+          _current = importName;
           _received = 0;
+          _remoteProgress = entry.remote;
           _total = entry.size > 0 ? entry.size : null;
         });
         final file = File('${work.path}/book');
@@ -638,7 +678,9 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
               // Throttle UI updates, not downloads or parsing, to avoid rebuilding
               // the glass list on every socket chunk.
               if (mounted &&
-                  (received - _received >= 128 * 1024 || received == total)) {
+                  (entry.remote ||
+                      received - _received >= 128 * 1024 ||
+                      received == total)) {
                 setState(() {
                   _received = received;
                   _total = total;
@@ -650,12 +692,12 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
           setState(() => _committing = true);
           var complete = true;
           if (widget.onImportBatch != null) {
-            final batch = await widget.onImportBatch!(entry.name, file.path);
+            final batch = await widget.onImportBatch!(importName, file.path);
             count += batch.imported;
             failed += batch.failed;
             complete = batch.failed == 0;
           } else {
-            await widget.onImport(entry.name, file.path);
+            await widget.onImport(importName, file.path);
             count++;
           }
           if (complete) {
@@ -736,7 +778,9 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                       children: [
                         Expanded(
                           child: AppText(
-                            _folders.last.name,
+                            _query == null
+                                ? _folders.last.name
+                                : '搜索：$_query',
                             style: const TextStyle(
                               fontSize: 20,
                               fontWeight: FontWeight.w600,
@@ -752,10 +796,46 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                         ),
                       ],
                     ),
+                    if (_client is CloudBookSearchClient) ...[
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: CupertinoTextField(
+                              controller: _search,
+                              placeholder: '输入书名或作者搜索 Legado 书源',
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 11,
+                              ),
+                              onSubmitted: _runSearch,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          GlassIconButton(
+                            icon: CupertinoIcons.search,
+                            label: '搜索 Legado 书源',
+                            onPressed: _loading || _importing
+                                ? null
+                                : () => _runSearch(_search.text),
+                          ),
+                          if (_query != null)
+                            GlassIconButton(
+                              icon: CupertinoIcons.xmark,
+                              label: '清除搜索',
+                              onPressed: _loading || _importing
+                                  ? null
+                                  : _clearSearch,
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 10),
-                    const AppText(
-                      '支持电子书与常见文档，可勾选批量导入；ZIP 内的分卷会一起识别。',
-                      style: TextStyle(height: 1.65),
+                    AppText(
+                      _client is CloudBookSearchClient
+                          ? 'Legado 规则源：可搜索，或进入分类后抓取书籍。导入时会按目录逐章生成 TXT。'
+                          : '支持电子书与常见文档，可勾选批量导入；ZIP 内的分卷会一起识别。',
+                      style: const TextStyle(height: 1.65),
                     ),
                     const SizedBox(height: 16),
                     if (_importing) ...[
@@ -767,6 +847,8 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                       AppText(
                         _committing
                             ? '正在解析目录与插图'
+                            : _remoteProgress
+                            ? '已抓取 $_received${_total == null ? '' : ' / $_total'} 章'
                             : '${(_received / 1024).round()} KB${_total == null ? '' : ' / ${(_total! / 1024).round()} KB'}',
                       ),
                       GlassTextButton(
@@ -806,10 +888,12 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                         _loadedFolder != _folders.last.id)
                       const BookRowSkeleton(label: '正在读取网盘目录'),
                     if (!_loading && _error == null && _entries.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.symmetric(vertical: 32),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 32),
                         child: AppText(
-                          '这个目录没有可导入的书籍。',
+                          _query == null
+                              ? '这个目录没有可导入的书籍。'
+                              : '没有搜索到匹配的书籍。',
                           textAlign: TextAlign.center,
                         ),
                       ),
@@ -862,6 +946,8 @@ class _CloudBookBrowserState extends State<CloudBookBrowser> {
                                       AppText(
                                         _imported.contains(entry.id)
                                             ? '已导入'
+                                            : entry.metadata['author'] != null
+                                            ? '${entry.metadata['author']}'
                                             : entry.size > 0
                                             ? formatCacheBytes(entry.size)
                                             : '大小未知',

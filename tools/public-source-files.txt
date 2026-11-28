@@ -1007,6 +1007,7 @@ tools/update-mirror/wrangler.jsonc
 lib/lan_handoff_widgets.dart
 lib/lan_reading_page.dart
 lib/lan_reading_sync.dart
+lib/legado_book_source.dart
 lib/listening/custom_tts.dart
 lib/listening/custom_tts_page.dart
 lib/listening/enhancement.dart
