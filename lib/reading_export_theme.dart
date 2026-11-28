@@ -10,19 +10,7 @@ String readingExportArt(
   ReadingVisualTheme theme, {
   DateTime? at,
   bool portrait = false,
-}) {
-  if (theme == ReadingVisualTheme.editorial) {
-    final season = switch ((at ?? DateTime.now()).month) {
-      3 || 4 || 5 => 'spring',
-      6 || 7 || 8 => 'summer',
-      9 || 10 || 11 => 'autumn',
-      _ => 'winter',
-    };
-    return 'assets/report/char_season_$season.webp';
-  }
-  final style = readingExportTheme(theme);
-  return portrait ? style.portraitArtAsset : style.artAsset;
-}
+}) => readingExportTheme(theme).artAsset;
 
 /// One visual family for reports, bookmark cards and reading keepsakes.
 /// Persisted identities and native home-widget presentation stay independent.
@@ -63,8 +51,8 @@ ReadingExportTheme readingExportTheme(ReadingVisualTheme theme) =>
         identity: ReadingVisualTheme.archive,
         label: '阅读档案',
         description: '人物档案 · 书库索引',
-        artAsset: 'assets/report/char_cover.webp',
-        portraitArtAsset: 'assets/report/char_cover.webp',
+        artAsset: 'assets/reading_art/archive-117.webp',
+        portraitArtAsset: 'assets/reading_art/archive-117.webp',
         backgroundValue: 0xfff4f3ef,
         foregroundValue: 0xff24312e,
         mutedValue: 0xff697670,
@@ -75,8 +63,8 @@ ReadingExportTheme readingExportTheme(ReadingVisualTheme theme) =>
         identity: ReadingVisualTheme.shelf,
         label: '雾港书页',
         description: '雾港场景 · 冷灰书页',
-        artAsset: 'assets/report/scene_mist_harbor.webp',
-        portraitArtAsset: 'assets/report/scene_mist_harbor_portrait.webp',
+        artAsset: 'assets/reading_art/shelf-117.webp',
+        portraitArtAsset: 'assets/reading_art/shelf-117.webp',
         backgroundValue: 0xff141e26,
         foregroundValue: 0xffe5ece9,
         mutedValue: 0xffa5b5ba,
@@ -87,8 +75,8 @@ ReadingExportTheme readingExportTheme(ReadingVisualTheme theme) =>
         identity: ReadingVisualTheme.editorial,
         label: '四季手帐',
         description: '四季风景 · 阅读手帖',
-        artAsset: 'assets/report/char_season_spring.webp',
-        portraitArtAsset: 'assets/report/char_season_spring.webp',
+        artAsset: 'assets/reading_art/editorial-117.webp',
+        portraitArtAsset: 'assets/reading_art/editorial-117.webp',
         backgroundValue: 0xfff2efe8,
         foregroundValue: 0xff373831,
         mutedValue: 0xff817c6d,
@@ -99,8 +87,8 @@ ReadingExportTheme readingExportTheme(ReadingVisualTheme theme) =>
         identity: ReadingVisualTheme.constellation,
         label: '夜读之城',
         description: '台灯夜色 · 阅读时钟',
-        artAsset: 'assets/report/char_night_desk.webp',
-        portraitArtAsset: 'assets/report/char_night_desk.webp',
+        artAsset: 'assets/reading_art/constellation-117.webp',
+        portraitArtAsset: 'assets/reading_art/constellation-117.webp',
         backgroundValue: 0xff0e1116,
         foregroundValue: 0xffece5d4,
         mutedValue: 0xff969c9f,
@@ -111,8 +99,8 @@ ReadingExportTheme readingExportTheme(ReadingVisualTheme theme) =>
         identity: ReadingVisualTheme.signal,
         label: '纸上回声',
         description: '黑白剪纸 · 纸鸟回声',
-        artAsset: 'assets/report/char_papercut.webp',
-        portraitArtAsset: 'assets/report/char_papercut.webp',
+        artAsset: 'assets/reading_art/signal-117.webp',
+        portraitArtAsset: 'assets/reading_art/signal-117.webp',
         backgroundValue: 0xff272727,
         foregroundValue: 0xfff2efe7,
         mutedValue: 0xffb4b3aa,
@@ -123,8 +111,8 @@ ReadingExportTheme readingExportTheme(ReadingVisualTheme theme) =>
         identity: ReadingVisualTheme.score,
         label: '三幕放映',
         description: '胶片三幕 · 书页放映',
-        artAsset: 'assets/report/char_pv_open.webp',
-        portraitArtAsset: 'assets/report/char_pv_open.webp',
+        artAsset: 'assets/reading_art/score-117.webp',
+        portraitArtAsset: 'assets/reading_art/score-117.webp',
         backgroundValue: 0xff0b0c0e,
         foregroundValue: 0xffeee4ce,
         mutedValue: 0xff8d939a,
@@ -134,8 +122,8 @@ ReadingExportTheme readingExportTheme(ReadingVisualTheme theme) =>
         identity: ReadingVisualTheme.ink,
         label: '远山晨光',
         description: '远山晨光 · 暖纸留白',
-        artAsset: 'assets/report/scene_mountain_dawn.webp',
-        portraitArtAsset: 'assets/report/scene_mountain_dawn_portrait.webp',
+        artAsset: 'assets/reading_art/ink-117.webp',
+        portraitArtAsset: 'assets/reading_art/ink-117.webp',
         backgroundValue: 0xfff5f0e6,
         foregroundValue: 0xff303b34,
         mutedValue: 0xff6e796e,
@@ -147,8 +135,8 @@ ReadingExportTheme readingExportTheme(ReadingVisualTheme theme) =>
         identity: ReadingVisualTheme.festival,
         label: '晴空来信',
         description: '列车风景 · 旅途明信片',
-        artAsset: 'assets/report/char_pv_train.webp',
-        portraitArtAsset: 'assets/report/char_pv_train.webp',
+        artAsset: 'assets/reading_art/festival-117.webp',
+        portraitArtAsset: 'assets/reading_art/festival-117.webp',
         backgroundValue: 0xffeff1e9,
         foregroundValue: 0xff273e47,
         mutedValue: 0xff697776,

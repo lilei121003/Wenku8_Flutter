@@ -92,7 +92,7 @@ enum ReadingVisualTheme {
 
   /// UI-only thumbnail. Native widgets retain their full approved artwork;
   /// reports and keepsakes use the separate export-asset registry.
-  String get artAsset => 'assets/reading_previews/$name-117.webp';
+  String get artAsset => 'assets/reading_art/$name-117.webp';
   Color get background => Color(backgroundValue);
   Color get foreground => Color(inkValue);
   Color get muted => Color(mutedValue);
