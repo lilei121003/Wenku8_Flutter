@@ -1005,6 +1005,7 @@ tools/update-mirror/index.mjs
 tools/update-mirror/worker.mjs
 tools/update-mirror/wrangler.jsonc
 lib/lan_handoff_widgets.dart
+lib/lan_reading_page.dart
 lib/lan_reading_sync.dart
 lib/listening/custom_tts.dart
 lib/listening/custom_tts_page.dart
