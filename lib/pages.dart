@@ -125,6 +125,8 @@ import 'feature_pages.dart';
 import 'wenku_features.dart';
 import 'legacy_import_page.dart';
 import 'legacy_transport.dart';
+import 'legado_aggregate_repository.dart';
+import 'legado_search_page.dart';
 import 'review_pages.dart';
 
 export 'app_ui.dart' show sectionHeader;
@@ -166,11 +168,15 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     GlassDockItem(CupertinoIcons.folder, '本地'),
     GlassDockItem(CupertinoIcons.person_crop_circle, '我的'),
   ];
+  late final _legadoRepository = LegadoAggregateRepository();
   late final _catalog = NovelFeedController(
-    widget.repository,
+    _legadoRepository,
     initialItems: 60,
   );
-  late final _searchFeed = NovelFeedController(widget.repository, search: true)
+  late final _searchFeed = NovelFeedController(
+    _legadoRepository,
+    search: true,
+  )
     ..searchField = BookSearchField.title;
   LocalBookStore? get _localBooks => widget.repository is OfflineNovelRepository
       ? (widget.repository as OfflineNovelRepository).local
@@ -257,7 +263,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
       books: const [],
       feed: _catalog,
       state: widget.state,
-      repository: widget.repository,
+      repository: _legadoRepository,
       showHeader: false,
       compactMainPageControls: true,
       onSearch: _openSearch,
@@ -392,6 +398,7 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
     _searchFocus.dispose();
     _catalog.dispose();
     _searchFeed.dispose();
+    _legadoRepository.dispose();
     _shelfSearch.dispose();
     _localSearch.dispose();
     _localLibrary.dispose();
@@ -640,7 +647,9 @@ class HomeShellState extends State<HomeShell> with TickerProviderStateMixin {
                                 child: InlineSearchResults(
                                   feed: _activeSearch,
                                   state: widget.state,
-                                  repository: widget.repository,
+                                  repository: _searchScope == 0
+                                      ? _legadoRepository
+                                      : widget.repository,
                                   onOpenBook: _dismissSearchKeyboard,
                                   allowBlockedTags: _searchScope == 0,
                                   showSources:
@@ -1567,6 +1576,23 @@ void openDetail(
   bool forceDetails = false,
   ReadingEntry entry = ReadingEntry.discovery,
 }) {
+  if (repository is LegadoAggregateRepository) {
+    final ref = (repository as LegadoAggregateRepository).refFor(novel.id);
+    if (ref != null) {
+      unawaited(
+        pushNovelPage<void>(
+          context,
+          LegadoBookDetailPage(
+            book: ref.book,
+            candidates: ref.candidates,
+          ),
+          reduceMotion: state.reduceMotion,
+          slot: ('legado-detail', novel.id),
+        ),
+      );
+      return;
+    }
+  }
   if (state.directReadingOn(entry) && !forceDetails) {
     unawaited(
       pushNovelPage<void>(

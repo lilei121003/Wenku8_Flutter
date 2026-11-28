@@ -11,6 +11,8 @@ import 'models.dart';
 /// The book-source manager owns editing and persistence. This store only
 /// reloads that file for the multi-source Legado engine.
 class SourceStore extends ChangeNotifier {
+  static final SourceStore shared = SourceStore();
+
   final List<BookSource> _sources = [];
   File? _file;
 
