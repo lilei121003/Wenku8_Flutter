@@ -711,9 +711,12 @@ class OnlineRepo {
   Future<List<SourceExploreResult>> exploreFirstOfEach({
     int page = 1,
     int maxSources = 12,
+    int sourceOffset = 0,
   }) async {
     final tasks = <(BookSource, ExploreCategory)>[];
-    for (final s in store.enabled) {
+    for (final s in store.enabled.skip(
+      sourceOffset.clamp(0, store.enabled.length).toInt(),
+    )) {
       final cats = parseExploreCategories(s);
       if (cats.isEmpty) continue;
       tasks.add((s, cats.first));

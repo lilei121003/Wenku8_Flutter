@@ -61,9 +61,11 @@ class LegadoAggregateRepository extends NovelRepository {
 
   Future<List<List<SearchBook>>> _recommendationGroups({int page = 1}) async {
     await _ensureSources();
+    const pageSize = 24;
     final results = await online.exploreFirstOfEach(
       page: page,
-      maxSources: 20,
+      maxSources: pageSize,
+      sourceOffset: (page - 1) * pageSize,
     );
     final groups = <String, List<SearchBook>>{};
     for (final result in results) {
@@ -86,6 +88,7 @@ class LegadoAggregateRepository extends NovelRepository {
     bool refresh = false,
   }) async {
     final groups = await _recommendationGroups(page: page);
+    final totalSources = online.exploreCapableSources().length;
     final results = <Novel>[];
     for (final group in groups) {
       if (group.isEmpty) continue;
@@ -106,7 +109,9 @@ class LegadoAggregateRepository extends NovelRepository {
     return NovelPage(
       items: List.unmodifiable(results),
       page: page,
-      totalPages: page,
+      totalPages: totalSources == 0
+          ? 1
+          : (totalSources / 24).ceil(),
     );
   }
 
